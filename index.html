@@ -54,7 +54,7 @@
 
 <div id="wrap"><canvas id="game" width="960" height="540"></canvas></div>
 <div id="title" class="ui">AFTERLIGHT</div>
-<div id="sub" class="ui">PRESS ANY KEY</div>
+<div id="sub" class="ui">SIGN IN TO PLAY</div>
 <div id="msg" class="ui"></div>
 <div id="chapter" class="ui"></div>
 <div id="prompt" class="ui"></div>
@@ -878,7 +878,16 @@ addEventListener('keydown', e => {
 
   handleCheatCode(e.code);
 
-  if (state.mode === 'title') startGame();
+  if (state.mode === 'title') {
+    if (!backend.user) {
+      subEl.textContent = 'PLEASE SIGN IN ABOVE';
+      subEl.classList.add('show','pulse');
+      const emailEl = document.getElementById('emailInput');
+      if (emailEl) emailEl.focus();
+      return;
+    }
+    startGame();
+  }
 
   if (e.code === 'Escape' && (state.mode === 'play' || state.mode === 'pause')) {
     state.mode = state.mode === 'play' ? 'pause' : 'play';
@@ -936,15 +945,21 @@ async function initBackend() {
       await loadProfile();
       await loadAchievements();
       await renderLeaderboard();
+      if (state.mode === 'title') {
+        subEl.textContent = 'PRESS ANY KEY';
+        subEl.classList.add('show','pulse');
+      }
     } else {
       backend.profile = null;
       backend.achievements.clear();
+      if (state.mode === 'title') subEl.textContent = 'SIGN IN TO PLAY';
     }
   });
   if (backend.user) {
     await ensureProfile();
     await loadProfile();
     await loadAchievements();
+    if (state.mode === 'title') subEl.textContent = 'PRESS ANY KEY';
   }
   await renderLeaderboard();
   backend.sessionReady = true;
