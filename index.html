@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <script type="module" src="/@vite/client"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <meta charset="utf-8">
   <title>Afterlight</title>
   <style>
@@ -39,6 +40,18 @@
   </style>
 </head>
 <body>
+<div id="authBox" style="position:fixed;top:12px;left:12px;z-index:30;background:rgba(0,0,0,.65);padding:10px;border:1px solid #333;color:#ddd;font-size:12px">
+  <input id="emailInput" placeholder="email" style="margin-right:6px;background:#111;color:#ddd;border:1px solid #444;padding:4px;">
+  <input id="nameInput" placeholder="username" style="margin-right:6px;background:#111;color:#ddd;border:1px solid #444;padding:4px;">
+  <button id="loginBtn" style="background:#222;color:#ddd;border:1px solid #555;padding:4px 8px;">Login</button>
+  <button id="resumeBtn" style="background:#222;color:#ddd;border:1px solid #555;padding:4px 8px;">Resume</button>
+</div>
+
+<div id="leaderboard" style="position:fixed;top:12px;right:12px;z-index:30;background:rgba(0,0,0,.65);padding:10px;border:1px solid #333;color:#ddd;font-size:12px;max-width:260px">
+  <div style="margin-bottom:6px;letter-spacing:2px;">LEADERBOARD</div>
+  <div id="leaderboardList">Loading...</div>
+</div>
+
 <div id="wrap"><canvas id="game" width="960" height="540"></canvas></div>
 <div id="title" class="ui">AFTERLIGHT</div>
 <div id="sub" class="ui">PRESS ANY KEY</div>
@@ -56,6 +69,19 @@ const cvs = document.getElementById('game');
 const ctx = cvs.getContext('2d');
 const W = cvs.width, H = cvs.height;
 const $ = id => document.getElementById(id);
+const SUPABASE_URL = 'https://nahoevtsiokpsugrkxfw.supabase.co';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5haG9ldnRzaW9rcHN1Z3JreGZ3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzY4MzA3MzQsImV4cCI6MjA5MjQwNjczNH0.diHhpUcADFXPIPo6vTbdJWAFX5j90a4Sua2_4UZ98i8';
+const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+const backend = {
+  user: null,
+  profile: null,
+  achievements: new Set(),
+  score: 0,
+  deathsThisLevel: 0,
+  sessionReady: false,
+};
+
 const titleEl = $('title'), subEl = $('sub'), msgEl = $('msg'),
       chapterEl = $('chapter'), promptEl = $('prompt'),
       irisEl = $('iris'), endEl = $('end');
@@ -624,6 +650,8 @@ function updateShadowEnemy(e, L) {
   if (touching && playerLight < 0.4 && state.mode === 'play') {
     state.mode = 'dead';
     state.deadTimer = 90;
+    backend.deathsThisLevel++;
+    trackEvent('player_died', { x: player.x, y: player.y, level: state.levelIdx });
     sfx('death');
     shake = 12;
   }
@@ -636,6 +664,11 @@ function loadLevel(idx) {
   L.spotlights = (L.spotlights || []).map(s => ({ ...s }));
   state.level = L;
   state.levelIdx = idx;
+  backend.deathsThisLevel = 0;
+  setTimeout(() => {
+    if (backend.user) saveCheckpoint();
+    trackEvent('level_loaded', { level: idx });
+  }, 200);
   particles.length = 0;
   cheatProgress = 0;
 
@@ -655,11 +688,17 @@ function loadLevel(idx) {
 }
 
 function advanceLevel() {
+  addScore(1000);
+  trackEvent('level_complete', { level: state.levelIdx + 1, score: backend.score });
+  if (backend.deathsThisLevel === 0) { unlockAchievement('NO_FEAR'); }
   if (state.transitioning) return;
   state.transitioning = true;
   irisEl.classList.add('on');
   setTimeout(() => {
     if (state.levelIdx + 1 >= LEVELS.length) {
+      unlockAchievement('AFTERLIGHT');
+      submitScore();
+      trackEvent('game_complete', { score: backend.score });
       endEl.classList.add('show');
       setTimeout(() => { state.mode = 'ended'; }, 100);
     } else {
@@ -686,6 +725,7 @@ function autoCompleteLevel() {
   player.x = L.goal + 8;
   player.vx = 0;
   player.vy = 0;
+  trackEvent('cheat_used', { level: state.levelIdx });
   showMsg('THE LIGHT OBEYS');
   shake = 8;
 }
@@ -855,6 +895,7 @@ function startGame() {
   titleEl.classList.remove('show');
   subEl.classList.remove('show','pulse');
   loadLevel(0);
+  trackEvent('game_start');
 }
 
 function showMsg(t){
@@ -884,6 +925,130 @@ function hidePrompt(){
 
 setTimeout(() => titleEl.classList.add('show'), 500);
 setTimeout(() => subEl.classList.add('show','pulse'), 2400);
+
+async function initBackend() {
+  const { data } = await sb.auth.getSession();
+  backend.user = data.session?.user ?? null;
+  sb.auth.onAuthStateChange(async (_event, session) => {
+    backend.user = session?.user ?? null;
+    if (backend.user) {
+      await ensureProfile();
+      await loadProfile();
+      await loadAchievements();
+      await renderLeaderboard();
+    } else {
+      backend.profile = null;
+      backend.achievements.clear();
+    }
+  });
+  if (backend.user) {
+    await ensureProfile();
+    await loadProfile();
+    await loadAchievements();
+  }
+  await renderLeaderboard();
+  backend.sessionReady = true;
+}
+async function signInWithEmailOtp(email, username) {
+  const { error } = await sb.auth.signInWithOtp({
+    email,
+    options: { emailRedirectTo: window.location.href, data: { username } }
+  });
+  if (error) console.error(error);
+  else showMsg('CHECK YOUR EMAIL');
+}
+async function ensureProfile() {
+  if (!backend.user) return;
+  const username = backend.user.user_metadata?.username || 'Player';
+  const { data } = await sb.from('profiles').select('id').eq('id', backend.user.id).maybeSingle();
+  if (!data) {
+    const { error } = await sb.from('profiles').insert({ id: backend.user.id, username });
+    if (error) console.error(error);
+  }
+}
+async function loadProfile() {
+  if (!backend.user) return;
+  const { data, error } = await sb.from('profiles').select('*').eq('id', backend.user.id).single();
+  if (error) { console.error(error); return; }
+  backend.profile = data;
+}
+async function saveCheckpoint() {
+  if (!backend.user || !state.level) return;
+  const row = { user_id: backend.user.id, level_idx: state.levelIdx, player_x: player.x, player_y: player.y, lantern: player.lantern };
+  const { data: existing } = await sb.from('checkpoints').select('id').eq('user_id', backend.user.id).maybeSingle();
+  if (existing?.id) {
+    const { error } = await sb.from('checkpoints').update(row).eq('id', existing.id);
+    if (error) console.error(error);
+  } else {
+    const { error } = await sb.from('checkpoints').insert(row);
+    if (error) console.error(error);
+  }
+  trackEvent('checkpoint_saved', { level: state.levelIdx });
+}
+async function loadCheckpoint() {
+  if (!backend.user) return;
+  const { data, error } = await sb.from('checkpoints').select('*').eq('user_id', backend.user.id).order('updated_at', { ascending: false }).limit(1).maybeSingle();
+  if (error) { console.error(error); return; }
+  if (!data) { showMsg('NO CHECKPOINT'); return; }
+  loadLevel(data.level_idx);
+  player.x = data.player_x;
+  player.y = data.player_y;
+  player.lantern = data.lantern;
+  showMsg('CHECKPOINT RESTORED');
+  trackEvent('checkpoint_loaded', { level: data.level_idx });
+}
+function addScore(points) { backend.score += points; }
+async function submitScore() {
+  const username = backend.profile?.username || 'Player';
+  const userId = backend.user?.id ?? null;
+  const { error } = await sb.from('scores').insert({ user_id: userId, username, score: backend.score, level_reached: state.levelIdx + 1 });
+  if (error) console.error(error);
+  await renderLeaderboard();
+}
+async function getLeaderboard() {
+  const { data, error } = await sb.from('scores').select('username, score, level_reached').order('score', { ascending: false }).limit(10);
+  if (error) { console.error(error); return []; }
+  return data || [];
+}
+async function renderLeaderboard() {
+  const rows = await getLeaderboard();
+  const el = document.getElementById('leaderboardList');
+  if (!el) return;
+  if (!rows.length) { el.innerHTML = 'No scores yet'; return; }
+  el.innerHTML = rows.map((r, i) => `<div>${i + 1}. ${r.username} — ${r.score} pts — L${r.level_reached}</div>`).join('');
+}
+async function loadAchievements() {
+  if (!backend.user) return;
+  const { data, error } = await sb.from('achievements').select('code').eq('user_id', backend.user.id);
+  if (error) { console.error(error); return; }
+  backend.achievements = new Set((data || []).map(x => x.code));
+}
+async function unlockAchievement(code) {
+  if (!backend.user || backend.achievements.has(code)) return;
+  const { error } = await sb.from('achievements').insert({ user_id: backend.user.id, code });
+  if (error) { console.error(error); return; }
+  backend.achievements.add(code);
+  showMsg(`ACHIEVEMENT · ${code}`);
+}
+async function trackEvent(eventName, meta = {}) {
+  const { error } = await sb.from('game_events').insert({
+    user_id: backend.user?.id ?? null,
+    event_name: eventName,
+    level_idx: state.levelIdx,
+    meta
+  });
+  if (error) console.error(error);
+}
+document.getElementById('loginBtn').addEventListener('click', async () => {
+  const email = document.getElementById('emailInput').value.trim();
+  const username = document.getElementById('nameInput').value.trim() || 'Player';
+  if (!email) return;
+  await signInWithEmailOtp(email, username);
+});
+document.getElementById('resumeBtn').addEventListener('click', async () => {
+  await loadCheckpoint();
+});
+
 
 function update() {
   state.t++;
@@ -1000,6 +1165,8 @@ function update() {
   if (player.y > H + 120) {
     state.mode = 'dead';
     state.deadTimer = 70;
+    backend.deathsThisLevel++;
+    trackEvent('player_died', { x: player.x, y: player.y, level: state.levelIdx });
     sfx('death');
     shake = 12;
   }
@@ -1055,6 +1222,9 @@ function update() {
       spawnIgniteBurst(emitTarget.x, emitTarget.y);
       sfx('light');
       shake = Math.max(shake, 4);
+      addScore(100);
+      unlockAchievement('FIRST_LIGHT');
+      trackEvent('lamp_ignited');
     }
   }
 
@@ -1064,6 +1234,10 @@ function update() {
       c.opened = true;
       showMsg('THE WAY OPENS');
       sfx('open');
+      addScore(500);
+      saveCheckpoint();
+      trackEvent('crystal_opened', { crystalIndex: i });
+      if (state.levelIdx === 0) unlockAchievement('FIRST_GATE');
     }
     for (const d of L.doors) {
       if (d.linkedCrystal === i) {
@@ -1078,6 +1252,8 @@ function update() {
   if (player.lantern <= 0) {
     state.mode = 'dead';
     state.deadTimer = 90;
+    backend.deathsThisLevel++;
+    trackEvent('player_died', { x: player.x, y: player.y, level: state.levelIdx });
     sfx('death');
     shake = 10;
   }
@@ -1497,6 +1673,7 @@ function loop() {
   draw();
   requestAnimationFrame(loop);
 }
+initBackend();
 loop();
 </script>
 </body>
