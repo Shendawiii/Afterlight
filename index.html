@@ -873,6 +873,10 @@ function sfx(kind, vol = 1) {
 
 const keys = {}, pressed = new Set();
 addEventListener('keydown', e => {
+  // If the user is typing in an input/textarea, let the input handle it
+  const tag = (e.target && e.target.tagName) || '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
   if (!keys[e.code]) pressed.add(e.code);
   keys[e.code] = true;
 
@@ -882,8 +886,6 @@ addEventListener('keydown', e => {
     if (!backend.user) {
       subEl.textContent = 'PLEASE SIGN IN ABOVE';
       subEl.classList.add('show','pulse');
-      const emailEl = document.getElementById('emailInput');
-      if (emailEl) emailEl.focus();
       return;
     }
     startGame();
@@ -1054,11 +1056,28 @@ async function trackEvent(eventName, meta = {}) {
   });
   if (error) console.error(error);
 }
-document.getElementById('loginBtn').addEventListener('click', async () => {
+async function doLogin() {
   const email = document.getElementById('emailInput').value.trim();
   const username = document.getElementById('nameInput').value.trim() || 'Player';
-  if (!email) return;
-  await signInWithEmailOtp(email, username);
+  const btn = document.getElementById('loginBtn');
+  if (!email) { alert('Please enter your email'); return; }
+  if (btn) { btn.disabled = true; btn.textContent = 'Sending...'; }
+  try {
+    await signInWithEmailOtp(email, username);
+    alert('Check your email for the magic link to complete sign-in.');
+  } catch (err) {
+    alert('Login failed: ' + (err?.message || err));
+    console.error(err);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Login'; }
+  }
+}
+document.getElementById('loginBtn').addEventListener('click', doLogin);
+document.getElementById('emailInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); doLogin(); }
+});
+document.getElementById('nameInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); doLogin(); }
 });
 document.getElementById('resumeBtn').addEventListener('click', async () => {
   await loadCheckpoint();
