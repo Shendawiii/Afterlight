@@ -1080,7 +1080,9 @@ document.getElementById('nameInput').addEventListener('keydown', e => {
   if (e.key === 'Enter') { e.preventDefault(); doLogin(); }
 });
 document.getElementById('resumeBtn').addEventListener('click', async () => {
+  if (!backend.user) { alert('Please sign in first'); return; }
   await loadCheckpoint();
+  if (state.mode === 'title') startGame();
 });
 
 
